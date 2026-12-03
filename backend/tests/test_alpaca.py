@@ -447,3 +447,16 @@ def test_invalid_configuration_is_rejected() -> None:
         RetryPolicy(max_attempts=0)
     with pytest.raises(ValueError, match="max_delay"):
         RetryPolicy(base_delay=5.0, max_delay=1.0)
+
+
+def test_end_reaching_into_the_last_minutes_is_capped() -> None:
+    from datetime import UTC, date, datetime
+
+    from whymoved.adapters.alpaca import end_param
+
+    # 03:16 UTC on 3 Dec is 22:16 on 2 Dec in New York: the day is not over yet there.
+    early = datetime(2026, 12, 3, 3, 16, tzinfo=UTC)
+    assert end_param(date(2026, 12, 2), early) == "2026-12-03T03:00:00Z"
+    # Once 2 Dec has ended in New York (05:00 UTC) and 16 minutes have passed, the date is sent.
+    later = datetime(2026, 12, 3, 5, 16, tzinfo=UTC)
+    assert end_param(date(2026, 12, 2), later) == "2026-12-02"

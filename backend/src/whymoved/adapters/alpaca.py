@@ -5,8 +5,10 @@ import math
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as clock_time
 from typing import Literal, Self
+from zoneinfo import ZoneInfo
 
 import httpx
 import numpy as np
@@ -25,6 +27,10 @@ MAX_PAGE_LIMIT = 10_000
 MAX_PAGES_PER_BATCH = 1_000
 RESET_MARGIN_SECONDS = 0.5
 MAX_WAIT_SECONDS = 90.0
+# The free plan refuses SIP data from the last 15 minutes, and Alpaca reads a bare end date as
+# the end of that day in New York. A run soon after midnight UTC would ask for the future.
+RECENT_DATA_DELAY = timedelta(minutes=16)
+MARKET_TZ = ZoneInfo("America/New_York")
 
 Feed = Literal["iex", "sip"]
 Adjustment = Literal["raw", "split", "dividend", "spin-off", "all"]
@@ -79,6 +85,15 @@ def from_settings(
     """Build the provider from the job settings (credentials and feed)."""
     client = build_client(settings.alpaca_key_id, settings.alpaca_secret_key, transport=transport)
     return AlpacaDailyBars(client, feed=settings.alpaca_feed)
+
+
+def end_param(end: date, now: datetime) -> str:
+    """The request's end: the whole of `end`, unless that reaches into the last 16 minutes."""
+    day_end = datetime.combine(end + timedelta(days=1), clock_time(), MARKET_TZ)
+    latest = now.astimezone(UTC) - RECENT_DATA_DELAY
+    if day_end <= latest:
+        return end.isoformat()
+    return latest.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _chunks(items: Sequence[str], size: int) -> Iterator[list[str]]:
@@ -170,6 +185,7 @@ class AlpacaDailyBars:
         retry: RetryPolicy | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.time,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         if batch_size < 1:
             raise ValueError("batch_size must be at least 1")
@@ -183,6 +199,7 @@ class AlpacaDailyBars:
         self._retry = retry or RetryPolicy()
         self._sleep = sleep
         self._clock = clock
+        self._now = now
 
     def close(self) -> None:
         self._client.close()
@@ -232,7 +249,7 @@ class AlpacaDailyBars:
             "symbols": ",".join(batch),
             "timeframe": "1Day",
             "start": start.isoformat(),
-            "end": end.isoformat(),
+            "end": end_param(end, self._now()),
             "limit": str(self._page_limit),
             "adjustment": self._adjustment,
             "feed": self._feed,
