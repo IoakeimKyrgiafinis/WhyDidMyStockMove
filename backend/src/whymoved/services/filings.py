@@ -21,11 +21,15 @@ from whymoved.services.ports import FilingsProvider
 
 logger = logging.getLogger(__name__)
 
+# A few unreadable filing lists are SEC glitches; more than this share is a format change.
+MAX_UNREADABLE_SHARE = 0.05
+MIN_UNREADABLE = 10
+
 
 @dataclass(frozen=True)
 class FilingsReport:
     n_companies: int
-    n_companies_missing: int  # the SEC had no filing list for these
+    n_companies_missing: int  # the SEC had no filing list for these, or an unreadable one
     n_form4_listed: int  # Form 4s in the gap window
     n_form4_fetched: int  # fetched and parsed this run
     n_form4_failed: int
@@ -86,8 +90,11 @@ def collect_filings(
     """List each company's Form 4s and company filings (8-Ks and the other EVENT_FORMS), fetch
     the unseen Form 4s, and collect the company filings.
 
-    One filing list per company serves both purposes. A missing company is counted and skipped;
-    a missing or malformed filing is counted and skipped. Blocking or exhausted retries are not
+    One filing list per company serves both purposes. A missing company is counted and skipped,
+    and so is one whose list comes back unreadable (the SEC occasionally serves a truncated
+    response); its stored filings are kept and it is read again next run. Unreadable lists for
+    more than MAX_UNREADABLE_SHARE of companies mean the format changed, which stops the run. A
+    missing or malformed filing is counted and skipped. Blocking or exhausted retries are not
     caught, so they stop the run.
     """
     if not ciks:
@@ -98,7 +105,7 @@ def collect_filings(
     trade_parts: list[pd.DataFrame] = []
     event_rows: list[dict[str, object]] = []
     seen: dict[str, date] = {}
-    missing = listed = fetched = failed = 0
+    missing = unreadable = listed = fetched = failed = 0
 
     for ticker, cik in ciks.items():
         try:
@@ -106,6 +113,13 @@ def collect_filings(
         except FilingNotFound:
             missing += 1
             logger.warning("no filing list for %s (CIK %d)", ticker, cik)
+            continue
+        except FilingFormatError as exc:
+            missing += 1
+            unreadable += 1
+            if unreadable > max(MIN_UNREADABLE, MAX_UNREADABLE_SHARE * len(ciks)):
+                raise
+            logger.warning("unreadable filing list for %s (CIK %d): %s", ticker, cik, exc)
             continue
 
         for ref in refs:

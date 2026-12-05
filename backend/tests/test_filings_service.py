@@ -173,6 +173,28 @@ def test_a_company_without_a_filing_list_is_skipped() -> None:
     assert list(result.trades["accession"]) == ["a1"]
 
 
+def test_a_company_with_an_unreadable_filing_list_is_skipped() -> None:
+    ref, filing = form4("a1")
+    provider = FakeFilings(
+        refs={3453: [ref]},
+        filings={"a1": filing},
+        list_failures={9: EdgarFormatError("unexpected filings section in the response")},
+    )
+
+    result = run(provider, ciks={"BETA": 9, "ACME": 3453})
+
+    assert result.report.n_companies_missing == 1
+    assert list(result.trades["accession"]) == ["a1"]
+
+
+def test_many_unreadable_filing_lists_stop_the_run() -> None:
+    ciks = {f"T{i}": i for i in range(1, 12)}
+    provider = FakeFilings(list_failures={i: EdgarFormatError("changed") for i in ciks.values()})
+
+    with pytest.raises(EdgarFormatError):
+        run(provider, ciks=ciks)
+
+
 def test_an_empty_company_list_is_rejected() -> None:
     with pytest.raises(ValueError, match="ciks"):
         run(FakeFilings(), ciks={})
