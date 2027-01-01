@@ -26,6 +26,8 @@ from pathlib import Path
 import httpx
 
 from whymoved.adapters.http_policy import RetryPolicy
+from whymoved.adapters.insider_store import STATE_FILE, TRADES_FILE, save_imported
+from whymoved.adapters.parquet_store import CLOSE_FILE, VOLUME_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,24 @@ class Asset:
     name: str
     size: int
     uploaded: bool  # False for the stub that an interrupted upload leaves behind
+
+
+def repair(directory: Path) -> None:
+    """Make the jobs rebuild data that arrived incomplete. Changes only the local copy.
+
+    Prices are useless with one of their two files missing, so the other goes too and the price
+    job fetches the full history. Insider quarters recorded as imported would never be read
+    again, so without the trades themselves the record is emptied. It is not deleted: the
+    published record has to be replaced as well, even if the insider job then fails.
+    """
+    prices = [directory / CLOSE_FILE, directory / VOLUME_FILE]
+    present = [path for path in prices if path.exists()]
+    if len(present) == 1:
+        logger.warning("only %s was published: fetching all prices again", present[0].name)
+        present[0].unlink()
+    if (directory / STATE_FILE).exists() and not (directory / TRADES_FILE).exists():
+        logger.warning("%s is missing: importing every insider quarter again", TRADES_FILE)
+        save_imported(directory, [])
 
 
 class SnapshotRelease:
@@ -239,7 +259,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             release = SnapshotRelease(client, repo)
             if args.action == "publish":
                 release.publish(args.data_dir)
-            elif not release.restore(args.data_dir):
+            elif release.restore(args.data_dir):
+                repair(args.data_dir)
+            else:
                 logger.info("no previous snapshot yet")
     except (ReleaseError, OSError) as exc:
         logger.error("snapshot %s failed: %s", args.action, exc)

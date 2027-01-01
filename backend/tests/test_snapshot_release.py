@@ -7,7 +7,8 @@ import httpx
 import pytest
 
 from whymoved.adapters.http_policy import RetryPolicy
-from whymoved.jobs.snapshot_release import ReleaseError, SnapshotRelease
+from whymoved.adapters.insider_store import load_imported, save_imported
+from whymoved.jobs.snapshot_release import ReleaseError, SnapshotRelease, repair
 
 OLD = {"a.json": b"old a", "b.json": b"old b"}
 NEW = {"a.json": b"new a", "b.json": b"new b", "c.json": b"new c"}
@@ -191,3 +192,32 @@ def test_publish_refuses_an_empty_folder(tmp_path: Path) -> None:
     with pytest.raises(ReleaseError):
         release(github).publish(tmp_path)
     assert github.files() == OLD
+
+
+@pytest.mark.parametrize("name", ["prices_close.parquet", "prices_volume.parquet"])
+def test_repair_drops_half_a_price_store(tmp_path: Path, name: str) -> None:
+    write(tmp_path, {name: b"x", "news.parquet": b"n"})
+    repair(tmp_path)
+    assert read(tmp_path) == {"news.parquet": b"n"}
+
+
+def test_repair_forgets_imported_quarters_without_their_trades(tmp_path: Path) -> None:
+    save_imported(tmp_path, ["2026q3"], [1])
+    repair(tmp_path)
+    assert (tmp_path / "insider_quarters.json").exists()
+    assert load_imported(tmp_path) == set()
+
+
+def test_repair_leaves_a_complete_snapshot_alone(tmp_path: Path) -> None:
+    save_imported(tmp_path, ["2026q3"], [1])
+    write(
+        tmp_path,
+        {
+            "insider_trades.parquet": b"t",
+            "prices_close.parquet": b"c",
+            "prices_volume.parquet": b"v",
+        },
+    )
+    before = read(tmp_path)
+    repair(tmp_path)
+    assert read(tmp_path) == before
