@@ -46,9 +46,7 @@ jobs:
         run: pip install -c requirements.lock .
 
       - name: Restore the previous snapshot
-        run: |
-          mkdir -p data
-          gh release download data-latest --dir data --clobber || echo "No previous snapshot yet"
+        run: python -m whymoved.jobs.snapshot_release restore
 
       - name: Prices and universe
         id: prices
@@ -99,11 +97,8 @@ jobs:
         run: python -m whymoved.jobs.insider_study
 
       - name: Publish the snapshot
-        run: |
-          gh release view data-latest > /dev/null 2>&1 || \
-            gh release create data-latest --title "Data snapshot" \
-              --notes "Nightly data snapshot, replaced on every run."
-          gh release upload data-latest data/* --clobber
+        # Uploads everything first, then switches: a GitHub error cannot leave half a snapshot.
+        run: python -m whymoved.jobs.snapshot_release publish
 
       - name: Fail the run if a collector failed
         if: steps.news.outcome == 'failure' || steps.insider.outcome == 'failure' || steps.filings.outcome == 'failure' || steps.press.outcome == 'failure' || steps.macro.outcome == 'failure' || steps.world.outcome == 'failure' || steps.health.outcome == 'failure' || steps.study.outcome == 'failure'
